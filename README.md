@@ -13,12 +13,7 @@ All three are runtime images on `mwaeckerlin/scratch`: they contain rsync with i
 Synchronise `/var/lib/mysql` of a mysql container into the volume `backup`:
 
 ```bash
-docker run --rm \
-      -v backup:/target \
-      --volumes-from mysql \
-      --user 999:999 \
-      mwaeckerlin/rsync \
-      /var/lib/mysql/ /target/
+docker run --rm -v backup:/target --volumes-from mysql --user 999:999 mwaeckerlin/rsync /var/lib/mysql/ /target/
 ```
 
 `--user` is the owner of the data, see [User and permissions](#user-and-permissions).
@@ -32,46 +27,55 @@ docker run --rm -v source:/source -v target:/target mwaeckerlin/rsync -n /source
 To use other options than `-avP --delete`, set them in `RSYNC_OPTIONS`, e.g. `rsync -a` without deleting:
 
 ```bash
-docker run --rm -v source:/source -v target:/target \
-      -e RSYNC_OPTIONS="-a" \
-      mwaeckerlin/rsync \
-      /source/ /target/
+docker run --rm -v source:/source -v target:/target -e RSYNC_OPTIONS="-a" mwaeckerlin/rsync /source/ /target/
 ```
 
 Setting the entrypoint to rsync does the same; then only the options after the image name apply:
 
 ```bash
-docker run --rm -v source:/source -v target:/target \
-      --entrypoint /usr/bin/rsync \
-      mwaeckerlin/rsync \
-      -a /source/ /target/
+docker run --rm -v source:/source -v target:/target --entrypoint /usr/bin/rsync mwaeckerlin/rsync -a /source/ /target/
 ```
 
 ### Configuration
 
 - `RSYNC_OPTIONS`: the options in front of the arguments, separated by white space (default `-avP --delete`), the same variable as in the watching and the scheduled variant; an empty value keeps the default
 - `RSYNCD_MODULES`: the modules of the rsync daemon, separated by white space (default empty: no daemon, one synchronisation); see [rsync daemon](#rsync-daemon)
+- `RSYNCD_AUTH_USERS`, `RSYNCD_SECRETS_FILE`, `RSYNCD_HOSTS_ALLOW`: login and allowed clients of that daemon (default empty); see [Users and allowed clients](#users-and-allowed-clients)
 
 ## rsync daemon
 
 With `RSYNCD_MODULES`, `mwaeckerlin/rsync` serves an rsync daemon on port 8873 without a configuration file of yours. Every entry is `name=path`, a module that clients read from, or `name=path:rw`, a module that clients also write into; `name=path:ro` says read only explicitly. A module `data` that receives into the volume on `/target`:
 
 ```bash
-docker run -d -v rsyncd-data:/target -p 8873:8873 \
-      -e RSYNCD_MODULES="data=/target:rw" \
-      mwaeckerlin/rsync
+docker run -d -v rsyncd-data:/target -p 127.0.0.1:8873:8873 -e RSYNCD_MODULES="data=/target:rw" mwaeckerlin/rsync
 ```
 
 A client pushes into it with `mwaeckerlin/rsync /source/ rsync://<host>:8873/data/`. At start the container prints the configuration it wrote to `/run/rsyncd/rsyncd.conf`, and the daemon logs every transfer to the container log. Arguments after the image name are passed on to `rsync --daemon`; `RSYNC_OPTIONS` does not apply to the daemon.
 
 A name holds letters, digits, `.`, `_` and `-`, and is neither `global` nor given twice; a path starts with `/` and holds letters, digits, `/`, `.`, `_` and `-`. Any other entry, also one without `=`, ends the container before the daemon starts, with the message `invalid RSYNCD_MODULES entry '<entry>'` and what is wrong with it.
 
-The modules have no authentication: whoever reaches port 8873 reads every module and writes into every `:rw` module. Publish the port only into a network you trust. For users, passwords, host lists or other parameters, mount a configuration of your own instead:
+The example publishes the port on `127.0.0.1` only. Without the settings below the modules have no authentication: whoever reaches port 8873 reads every module and writes into every `:rw` module, so publish the port on another address only into a network you trust, or set a user and the allowed clients.
+
+### Users and allowed clients
+
+- `RSYNCD_AUTH_USERS`: the user names, separated by white space (default empty: no login); every module then asks for a user of the list and its password
+- `RSYNCD_SECRETS_FILE`: the file with one `name:password` line per user, for example a docker secret (default empty); required with `RSYNCD_AUTH_USERS`, and every user of it needs a line
+- `RSYNCD_HOSTS_ALLOW`: the clients that may connect, separated by white space: addresses, networks such as `192.168.1.0/24`, or host names with `*` and `?` (default empty: every client); every other client is refused
+
+A daemon named `rsyncd` in the docker network `backup`, whose module `data` accepts the user `alice` from the clients of that network only, here the network `192.168.1.0/24` of `docker network create --subnet 192.168.1.0/24 backup`:
 
 ```bash
-docker run -d --entrypoint /usr/bin/rsync -v rsyncd:/etc/rsyncd -p 8873:8873 \
-      mwaeckerlin/rsync \
-      --daemon --no-detach --port=8873 --config=/etc/rsyncd/rsyncd.conf
+docker run -d --name rsyncd --network backup -v rsyncd-data:/target -v rsyncd-secrets:/run/secrets -e RSYNCD_MODULES="data=/target:rw" -e RSYNCD_AUTH_USERS="alice" -e RSYNCD_SECRETS_FILE=/run/secrets/rsyncd -e RSYNCD_HOSTS_ALLOW="192.168.1.0/24" mwaeckerlin/rsync
+```
+
+The client gives the user in the address and reads the password from `RSYNC_PASSWORD`, here from the file `alice.env` with the line `RSYNC_PASSWORD=<password>`, so the password stands neither on the command line nor in the shell history: `docker run --rm --network backup --env-file alice.env -v source:/source mwaeckerlin/rsync /source/ rsync://alice@rsyncd:8873/data/`. At start the container copies the secrets file to `/run/rsyncd/rsyncd.secrets` with mode `0600`, which rsync requires, so a secret readable by everybody works; the log shows the configuration with the path of that copy and never a password. A user name holds letters, digits, `.`, `_` and `-`; an entry of `RSYNCD_HOSTS_ALLOW` letters, digits, `.`, `_`, `-`, `:`, `/`, `*` and `?`. Any other entry, a user without a line in the secrets file, a line that is not `name:password`, a secrets file without users, users without a secrets file, and any of the three settings without `RSYNCD_MODULES` end the container before the daemon starts, with a message that names the setting and what is wrong.
+
+### Own configuration
+
+For other parameters, mount a configuration of your own instead:
+
+```bash
+docker run -d --entrypoint /usr/bin/rsync -v rsyncd:/etc/rsyncd -p 127.0.0.1:8873:8873 mwaeckerlin/rsync --daemon --no-detach --port=8873 --config=/etc/rsyncd/rsyncd.conf
 ```
 
 The daemon runs as `somebody` as well: a port above 1024, no `uid`/`gid` switch and no `use chroot` in the configuration, unless you start it with `--user` of your choice.
@@ -81,8 +85,7 @@ The daemon runs as `somebody` as well: a port above 1024, no `uid`/`gid` switch 
 `mwaeckerlin/rsync:inotify` synchronises once at start and then again whenever `inotifywait` reports a change below the watched directories: a file written, created, deleted, moved, or with changed attributes, also in directories created later. The arguments are the same as for `mwaeckerlin/rsync`.
 
 ```bash
-docker run -d --name mirror -v source:/source -v target:/target \
-      mwaeckerlin/rsync:inotify /source/ /target/
+docker run -d --name mirror -v source:/source -v target:/target mwaeckerlin/rsync:inotify /source/ /target/
 ```
 
 In `docker-compose.yml`:
@@ -143,9 +146,7 @@ docker run -d --name backup -v data:/source -v backup:/target mwaeckerlin/rsync:
 Every night at 02:30, without deleting in the destination:
 
 ```bash
-docker run -d --name backup -v data:/source -v backup:/target \
-      -e RSYNC_SCHEDULE="30 2 * * *" -e RSYNC_OPTIONS="-a" \
-      mwaeckerlin/rsync:cron
+docker run -d --name backup -v data:/source -v backup:/target -e RSYNC_SCHEDULE="30 2 * * *" -e RSYNC_OPTIONS="-a" mwaeckerlin/rsync:cron
 ```
 
 The crontab [cron.d/rsync](cron.d/rsync) holds `${RSYNC_SCHEDULE}` and `${RSYNC_OPTIONS}`, and `mwaeckerlin/cron` fills them in from the environment at start. A schedule it does not accept stops the start with the file and the line. `--check` shows the schedule with the values filled in:
@@ -202,13 +203,13 @@ npm run deploy           # push the three images to Docker Hub
 
 - `npm run test:docs` — every feature carries a test and no test is left out
 - `npm run test:image` — the three images are headless, unprivileged, and carry their programs, mount points and defaults
-- `npm run test:e2e` — real volumes synchronised once, through the daemon with a mounted configuration and with modules from the environment, on change and on a schedule, including foreign owners, bursts of changes, schedules and options from the environment, an own crontab, configuration errors, a failing destination and the stop
+- `npm run test:e2e` — real volumes synchronised once, through the daemon with a mounted configuration and with modules from the environment, with a user and a password and with allowed clients, on change and on a schedule, including foreign owners, bursts of changes, schedules and options from the environment, an own crontab, configuration errors, a failing destination and the stop
 
-[FEATURES.md](FEATURES.md) lists what the images do, [TESTS.md](TESTS.md) which test covers it.
+[FEATURES.md](FEATURES.md) lists what the images do, [TESTS.md](TESTS.md) which test covers it, and [ARCHITECTURE.md](ARCHITECTURE.md) how they are built; `npm run build:doc` renders its diagrams.
 
 ## Publishing for amd64 and arm64
 
-[.github/workflows/docker.yml](.github/workflows/docker.yml) publishes the three images to Docker Hub for `linux/amd64` and `linux/arm64`, on every push to the default branch, weekly on Monday at 06:17 UTC (one hour after `mwaeckerlin/cron`), and on demand. It calls the reusable workflow `docker-image.yml` of `mwaeckerlin/scratch`, which builds every image of all mwaeckerlin repositories the same way:
+[.github/workflows/docker.yml](.github/workflows/docker.yml) publishes the three images to Docker Hub for `linux/amd64` and `linux/arm64`, on every push to `master`, on demand, and from a check every hour at minute 17 that builds when a base image changed or the images are a week old. It calls the reusable workflow `docker-image.yml` of `mwaeckerlin/scratch`, which builds every image of all mwaeckerlin repositories the same way:
 
 1. On a native runner per architecture (`ubuntu-24.04`, `ubuntu-24.04-arm`), the images of `docker-compose.yml` are built and `npm test` tests them.
 2. Each runner pushes its tested images with `npm run deploy` under an architecture tag: `latest-amd64`, `latest-arm64`, `inotify-amd64`, `inotify-arm64`, `cron-amd64`, `cron-arm64`.
@@ -218,7 +219,7 @@ The setup, the Docker Hub token and the order of the base images are described i
 
 ## Internals
 
-- `Dockerfile` builds `mwaeckerlin/rsync`: rsync from the Alpine package of `mwaeckerlin/very-base`, copied with its libraries onto `mwaeckerlin/scratch`, and `init`, a static C++ program in [init.cpp](init.cpp), as the entrypoint. A headless image has no shell to read the environment, so `init` puts `RSYNC_OPTIONS` in front of the arguments, or checks `RSYNCD_MODULES` and writes the daemon configuration to `/run/rsyncd/rsyncd.conf`, and then replaces itself with rsync. `/run/rsyncd` has the mode `1777`, so `init` writes there under every `--user`.
+- `Dockerfile` builds `mwaeckerlin/rsync`: rsync from the Alpine package of `mwaeckerlin/very-base`, copied with its libraries onto `mwaeckerlin/scratch`, and `init`, a static C++ program in [init.cpp](init.cpp), as the entrypoint. A headless image has no shell to read the environment, so `init` puts `RSYNC_OPTIONS` in front of the arguments, or checks `RSYNCD_MODULES`, `RSYNCD_AUTH_USERS`, `RSYNCD_SECRETS_FILE` and `RSYNCD_HOSTS_ALLOW`, copies the secrets file to `/run/rsyncd/rsyncd.secrets` with mode `0600` and writes the daemon configuration to `/run/rsyncd/rsyncd.conf`, and then replaces itself with rsync. `/run/rsyncd` has the mode `1777`, so `init` writes there under every `--user`.
 - `Dockerfile.inotify` builds `mwaeckerlin/rsync:inotify`: rsync with its libraries plus `inotifywait` and `rsync-watch`, a static C++ program in [rsync-watch.cpp](rsync-watch.cpp). A headless image has no shell to run a watch loop, so `rsync-watch` is the entrypoint: it starts `inotifywait -m -r`, reads its events, waits for `DELAY` seconds of quiet, starts rsync, passes signals on and, as process 1, reaps what rsync leaves behind.
 - `Dockerfile.cron` builds `mwaeckerlin/rsync:cron`: rsync with its libraries, copied onto `mwaeckerlin/cron`, and the crontab [cron.d/rsync](cron.d/rsync). It is built after `mwaeckerlin/cron`, whose image it starts from.
 - All three images follow the rolling Alpine package of rsync; rebuild and redeploy regularly to receive its security fixes.

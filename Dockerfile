@@ -34,6 +34,9 @@ RUN tar cph -C / \
 FROM mwaeckerlin/scratch
 ENV CONTAINERNAME="rsync" \
     RSYNC_OPTIONS="-avP --delete" \
-    RSYNCD_MODULES=""
+    RSYNCD_MODULES="" \
+    RSYNCD_AUTH_USERS="" \
+    RSYNCD_SECRETS_FILE="" \
+    RSYNCD_HOSTS_ALLOW=""
 ENTRYPOINT ["/usr/bin/init"]
 COPY --from=build /root/ /

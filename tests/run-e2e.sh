@@ -75,7 +75,7 @@ cleanup
 # the images under test create their volumes first, so the helper, which
 # mounts the same volumes, finds them with the ownership of the images
 _once --version > /dev/null || { echo "mwaeckerlin/rsync does not start"; exit 1; }
-"${COMPOSE[@]}" create --build watch watch-dir watch-opts watch-fail daemon daemon-env cron cron-minute cron-own > /dev/null 2>&1
+"${COMPOSE[@]}" create --build watch watch-dir watch-opts watch-fail daemon daemon-env daemon-auth daemon-denied cron cron-minute cron-own > /dev/null 2>&1
 "${COMPOSE[@]}" up -d helper > /dev/null 2>&1
 
 echo "==> mwaeckerlin/rsync"
@@ -173,6 +173,84 @@ _modules_refused $'data=/target\nuid = 0' $'data=/target\n[evil]' 'data=target' 
     'data=/target:rx' 'da ta=/target' 'global=/target' 'data=/target data=/source'
 rc=$?
 _check daemon_invalid_modules_are_refused '[[ $rc -eq 0 ]]' "a value of RSYNCD_MODULES was not refused"
+
+# a secrets file readable by everybody, as a docker secret arrives
+_h 'printf "alice:alice-secret\n" > /dauth/conf/rsyncd.secrets && chmod 644 /dauth/conf/rsyncd.secrets'
+"${COMPOSE[@]}" start daemon-auth > /dev/null 2>&1
+# push /source/dir/ to $2 with the password $1, again until the daemon has started
+_push_as() {
+    local i
+    for ((i = 0; i < LIMIT; i++)); do
+        "${COMPOSE[@]}" run --rm -T -e "RSYNC_PASSWORD=$1" once /source/dir/ "$2" > /dev/null 2>&1 && return 0
+        sleep 1
+    done
+    return 1
+}
+_check daemon_auth_accepts_the_password \
+    '_push_as alice-secret rsync://alice@daemon-auth:8873/data/ && _h "[ \"\$(cat /dauth/data/b.txt)\" = beta ]"' \
+    "the daemon with RSYNCD_AUTH_USERS, RSYNCD_SECRETS_FILE and RSYNCD_HOSTS_ALLOW did not accept alice, or b.txt did not arrive"
+
+out=$(timeout "${LIMIT}" "${COMPOSE[@]}" run --rm -T -e RSYNC_PASSWORD=wrong once /source/dir/ rsync://alice@daemon-auth:8873/data/wrong/ 2>&1)
+rc=$?
+_check daemon_auth_refuses_a_wrong_password \
+    '[[ $rc -ne 0 && $rc -ne 124 && "${out}" == *"auth failed"* ]] && _h "[ ! -e /dauth/data/wrong ]"' \
+    "exit code ${rc}: ${out}"
+
+out=$(timeout "${LIMIT}" "${COMPOSE[@]}" run --rm -T -e RSYNC_PASSWORD=alice-secret once /source/dir/ rsync://bob@daemon-auth:8873/data/bob/ 2>&1)
+rc=$?
+_check daemon_auth_refuses_another_user \
+    '[[ $rc -ne 0 && $rc -ne 124 && "${out}" == *"auth failed"* ]] && _h "[ ! -e /dauth/data/bob ]"' \
+    "exit code ${rc}: ${out}"
+
+out=$("${COMPOSE[@]}" logs --no-log-prefix daemon-auth 2>&1)
+_check daemon_auth_configuration_is_logged_without_the_password \
+    '[[ "${out}" == *"auth users = alice"*"secrets file = /run/rsyncd/rsyncd.secrets"*"hosts allow = 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"*"[data]"* && "${out}" != *"alice-secret"* ]]' \
+    "the log does not show the configuration, or it shows the password: ${out}"
+
+"${COMPOSE[@]}" start daemon-denied > /dev/null 2>&1
+# the first answer of the daemon to a push to $1, again until it has started
+_daemon_answer() {
+    local i out
+    for ((i = 0; i < LIMIT; i++)); do
+        out=$(_once /source/dir/ "$1" 2>&1)
+        if [[ "${out}" == *"@ERROR"* ]]; then
+            echo "${out}"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "${out}"
+    return 1
+}
+out=$(_daemon_answer rsync://daemon-denied:8873/data/)
+_check daemon_hosts_allow_refuses_other_clients \
+    '[[ "${out}" == *"access denied"* ]] && _h "[ ! -e /ddeny/data/b.txt ]"' \
+    "a client outside RSYNCD_HOSTS_ALLOW=192.0.2.1 was not refused: ${out}"
+
+# every combination is refused before the daemon starts, with its message;
+# the limit ends a daemon that started although it should not have
+_h 'printf "alice:x\n" > /denv/source/rsyncd.secrets'
+_daemon_refused() {
+    local expected="$1" out rc
+    shift
+    out=$(timeout "${LIMIT}" "${COMPOSE[@]}" run --rm -T "$@" daemon-env 2>&1)
+    rc=$?
+    if [[ $rc -eq 0 || $rc -eq 124 || "${out}" != *"${expected}"* || "${out}" == *"alice:x"* ]]; then
+        echo "    $*: exit code ${rc}: ${out}"
+        return 1
+    fi
+}
+_daemon_refused "invalid RSYNCD_AUTH_USERS entry 'alice;x'" -e "RSYNCD_AUTH_USERS=alice;x" -e RSYNCD_SECRETS_FILE=/source/rsyncd.secrets \
+    && _daemon_refused "RSYNCD_AUTH_USERS needs RSYNCD_SECRETS_FILE" -e RSYNCD_AUTH_USERS=alice \
+    && _daemon_refused "RSYNCD_SECRETS_FILE is used only with RSYNCD_AUTH_USERS" -e RSYNCD_SECRETS_FILE=/source/rsyncd.secrets \
+    && _daemon_refused "the user bob of RSYNCD_AUTH_USERS has no password" -e RSYNCD_AUTH_USERS=bob -e RSYNCD_SECRETS_FILE=/source/rsyncd.secrets \
+    && _daemon_refused "invalid line 1 of RSYNCD_SECRETS_FILE /source/served.txt" -e RSYNCD_AUTH_USERS=alice -e RSYNCD_SECRETS_FILE=/source/served.txt \
+    && _daemon_refused "cannot read RSYNCD_SECRETS_FILE /source/missing" -e RSYNCD_AUTH_USERS=alice -e RSYNCD_SECRETS_FILE=/source/missing \
+    && _daemon_refused "invalid RSYNCD_SECRETS_FILE '/source/x;y'" -e RSYNCD_AUTH_USERS=alice -e "RSYNCD_SECRETS_FILE=/source/x;y" \
+    && _daemon_refused "invalid RSYNCD_HOSTS_ALLOW entry '10.0.0.0/8;x'" -e "RSYNCD_HOSTS_ALLOW=10.0.0.0/8;x" \
+    && _daemon_refused "RSYNCD_HOSTS_ALLOW applies to the daemon of RSYNCD_MODULES only" -e RSYNCD_MODULES= -e RSYNCD_HOSTS_ALLOW=10.0.0.0/8
+rc=$?
+_check daemon_invalid_access_settings_are_refused '[[ $rc -eq 0 ]]' "a value of RSYNCD_AUTH_USERS, RSYNCD_SECRETS_FILE or RSYNCD_HOSTS_ALLOW was not refused"
 
 echo "==> mwaeckerlin/rsync:cron"
 

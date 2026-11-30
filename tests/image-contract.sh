@@ -162,6 +162,9 @@ if _image_exists "${image}"; then
     _inspect "${image}" '{{json .Config.Entrypoint}}' '["/usr/bin/init"]' init_entrypoint
     _env     "${image}" "RSYNC_OPTIONS=-avP --delete" default_options
     _env     "${image}" "RSYNCD_MODULES=" default_modules
+    _env     "${image}" "RSYNCD_AUTH_USERS=" default_auth_users
+    _env     "${image}" "RSYNCD_SECRETS_FILE=" default_secrets_file
+    _env     "${image}" "RSYNCD_HOSTS_ALLOW=" default_hosts_allow
     _mode    "${image}" run/rsyncd/ drwxrwxrwt daemon_directory_writable
 fi
 

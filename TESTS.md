@@ -35,6 +35,11 @@ The e2e stack (`tests/docker-compose.yml`) gives every long-running service of t
 - **F18** `tests/run-e2e.sh` › daemon_read_only_module_refuses_a_push, daemon_read_only_module_serves_its_files — a push into the module `files` without `:rw` fails and leaves its files as they are; a pull from it brings its file.
 - **F18** `tests/run-e2e.sh` › daemon_configuration_is_logged — the container log shows both modules with their paths and `read only = no` and `read only = yes`.
 - **F18** `tests/run-e2e.sh` › daemon_invalid_modules_are_refused — an entry with a newline and a parameter or a section after it, a relative path, a `;` in the path, the mode `:rx`, a name with a space, the name `global` and a name given twice each end the container with a non-zero exit code and `invalid RSYNCD_MODULES entry`, before a daemon starts.
+- **F20** `tests/run-e2e.sh` › daemon_auth_accepts_the_password — a daemon with `RSYNCD_AUTH_USERS=alice`, a secrets file of mode 644 in `RSYNCD_SECRETS_FILE` and the private networks in `RSYNCD_HOSTS_ALLOW` receives a push of `alice` with her password.
+- **F20** `tests/run-e2e.sh` › daemon_auth_refuses_a_wrong_password, daemon_auth_refuses_another_user — a wrong password and the user `bob`, who is not in the list, end with `auth failed`, and nothing arrives.
+- **F20** `tests/run-e2e.sh` › daemon_auth_configuration_is_logged_without_the_password — the log shows `auth users`, `secrets file` with the path of the copy and `hosts allow`, and never the password.
+- **F20** `tests/run-e2e.sh` › daemon_hosts_allow_refuses_other_clients — a daemon with `RSYNCD_HOSTS_ALLOW=192.0.2.1` answers a client of the stack with `access denied`, and nothing arrives.
+- **F20** `tests/run-e2e.sh` › daemon_invalid_access_settings_are_refused — a user with `;`, users without a secrets file, a secrets file without users, a user without a password line, a line that is not `name:password`, a missing secrets file, a secrets path with `;`, a host entry with `;`, and `RSYNCD_HOSTS_ALLOW` without `RSYNCD_MODULES` each end the container with a non-zero exit code and their message, before a daemon starts and without printing a password.
 
 ## Image contract (`tests/image-contract.sh`)
 
@@ -47,7 +52,12 @@ The e2e stack (`tests/docker-compose.yml`) gives every long-running service of t
 - **F15** `tests/image-contract.sh` › default_schedule, default_cron_options — the image carries `RSYNC_SCHEDULE=0 * * * *` and `RSYNC_OPTIONS=-avP --delete`.
 - **F17** `tests/image-contract.sh` › default_options — `mwaeckerlin/rsync` carries `RSYNC_OPTIONS=-avP --delete`.
 - **F18** `tests/image-contract.sh` › default_modules, daemon_directory_writable — `mwaeckerlin/rsync` carries `RSYNCD_MODULES` empty, and `/run/rsyncd` with the mode `1777`, so the configuration is written under every `--user`.
+- **F20** `tests/image-contract.sh` › default_auth_users, default_secrets_file, default_hosts_allow — `mwaeckerlin/rsync` carries `RSYNCD_AUTH_USERS`, `RSYNCD_SECRETS_FILE` and `RSYNCD_HOSTS_ALLOW` empty.
+
+## Workflow contract
+
+- **F19** `tests/workflow-contract.sh` of `mwaeckerlin/scratch` — the reusable workflow selects exactly the images a repository publishes and the tags it writes; this repository calls it from `.github/workflows/docker.yml`.
 
 ## Docs contract (`tests/docs-contract.sh`)
 
-- **F1–F18** `tests/docs-contract.sh` › unique_feature_numbers, every_feature_tested, no_dangling_references, every_listed_test_exists, no_skipped_tests — every feature of `FEATURES.md` carries an entry here, every number used here exists as a feature, every test named here exists, no number is defined twice and no test is left out.
+- **F1–F20** `tests/docs-contract.sh` › unique_feature_numbers, every_feature_tested, no_dangling_references, every_listed_test_exists, no_skipped_tests — every feature of `FEATURES.md` carries an entry here, every number used here exists as a feature, every test named here exists, no number is defined twice and no test is left out.

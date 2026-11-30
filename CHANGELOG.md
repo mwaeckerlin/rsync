@@ -1,5 +1,12 @@
 # Changelog
 
+- 2026-11-30 **1.3.3**
+    - The rsync daemon of `RSYNCD_MODULES` asks for a user and a password with `RSYNCD_AUTH_USERS` and the passwords of `RSYNCD_SECRETS_FILE`, such as a docker secret, and accepts only the clients of `RSYNCD_HOSTS_ALLOW`; all three are empty by default, so a running daemon changes nothing on an update, and a mounted configuration keeps working
+        - the password never appears in the log, and every value that could add a parameter of its own stops the start with the name of the setting
+    - The examples of the README publish the daemon on `127.0.0.1` only
+    - The architecture of the images is described in `ARCHITECTURE.md`, with its diagrams
+    - The README says when the images are rebuilt: on every push, on demand, and every hour when a base image changed or the images are a week old, and under which tags they are published
+
 - 2026-10-22 **1.3.2**
     - `mwaeckerlin/rsync` takes its options from `RSYNC_OPTIONS`, as the watching and the scheduled variant do, default `-avP --delete`
     - `mwaeckerlin/rsync` serves an rsync daemon with the modules of `RSYNCD_MODULES`, without a configuration file to mount; an entry that could add parameters of its own is refused at start, and a mounted configuration keeps working

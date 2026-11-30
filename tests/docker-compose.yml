@@ -70,6 +70,30 @@ services:
       - daemon-env-source:/source
       - daemon-env-data:/target
 
+  # rsync daemon from the environment with a user and a password: the helper
+  # writes the secrets file into the volume on /source; the private networks
+  # are allowed, which hold the address of every client of this stack
+  daemon-auth:
+    image: mwaeckerlin/rsync
+    environment:
+      RSYNCD_MODULES: "data=/target:rw"
+      RSYNCD_AUTH_USERS: "alice"
+      RSYNCD_SECRETS_FILE: /source/rsyncd.secrets
+      RSYNCD_HOSTS_ALLOW: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+    volumes:
+      - daemon-auth-conf:/source
+      - daemon-auth-data:/target
+
+  # rsync daemon that allows one address of the documentation network only,
+  # which no client of this stack has
+  daemon-denied:
+    image: mwaeckerlin/rsync
+    environment:
+      RSYNCD_MODULES: "data=/target:rw"
+      RSYNCD_HOSTS_ALLOW: "192.0.2.1"
+    volumes:
+      - daemon-denied-data:/target
+
   # the cron variant with its defaults: at start and every hour
   cron:
     image: mwaeckerlin/rsync:cron
@@ -122,6 +146,9 @@ services:
       - daemon-data:/daemon/data
       - daemon-env-source:/denv/source
       - daemon-env-data:/denv/data
+      - daemon-auth-conf:/dauth/conf
+      - daemon-auth-data:/dauth/data
+      - daemon-denied-data:/ddeny/data
       - cron-source:/cron/source
       - cron-target:/cron/target
       - minute-source:/minute/source
@@ -140,6 +167,9 @@ volumes:
   daemon-data:
   daemon-env-source:
   daemon-env-data:
+  daemon-auth-conf:
+  daemon-auth-data:
+  daemon-denied-data:
   once-source:
   once-target:
   watch-source:

@@ -1,6 +1,6 @@
 # Features
 
-Numbered register of everything the three images do for the administrator who synchronises volumes with them; a number is never reused. Every feature is covered by tests listed in [TESTS.md](TESTS.md); the guard `tests/docs-contract.sh` fails when a feature has no test.
+Features of the three volume-synchronisation images. Feature numbers remain stable. [TESTS.md](TESTS.md) maps them to tests; `tests/docs-contract.sh` checks that every feature has a test entry.
 
 - **F1 One synchronisation** — `mwaeckerlin/rsync` runs `rsync -avP --delete` with the arguments given after the image name, unless `RSYNC_OPTIONS` (F17) or `RSYNCD_MODULES` (F18) says otherwise: the source tree arrives in the destination with its content, what the source no longer has is deleted in the destination, and `-n` shows what would happen without changing anything.
 - **F2 Own options** — with `--entrypoint /usr/bin/rsync` the default options are gone and only the options after the image name apply.

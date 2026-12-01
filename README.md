@@ -1,12 +1,20 @@
-# Docker Image for Simple Synchronization of Volumes
+# rsync
 
-Three headless images that synchronise volumes with `rsync`: `mwaeckerlin/rsync` runs once or serves an rsync daemon, `mwaeckerlin/rsync:inotify` keeps a destination synchronised whenever the source changes, `mwaeckerlin/rsync:cron` synchronises on a schedule.
+**Back up, migrate or synchronise container volumes with rsync.**
 
-Other than `docker cp`, rsync synchronises incrementally, it can be restarted after a failure, and it is robust with large volumes of several TB, where `docker cp` often fails. Use it to back up or migrate volumes, or to mirror a directory continuously to another volume or an rsync server.
+These images support incremental transfers between volumes or to an rsync server, including large datasets of several TB. A transfer can restart after a failure. Choose a single transfer, a daemon, a watch for local changes or a schedule:
+
+| Image | Operation |
+| --- | --- |
+| `mwaeckerlin/rsync` | Run one transfer, or serve an rsync daemon when `RSYNCD_MODULES` is set |
+| `mwaeckerlin/rsync:inotify` | Synchronise at startup and after local source changes |
+| `mwaeckerlin/rsync:cron` | Synchronise at startup and on a configurable schedule |
 
 All three are runtime images on `mwaeckerlin/scratch`: they contain rsync with its libraries (the single run also its entrypoint, the watching variant also `inotifywait` and its entrypoint, the scheduled variant the cron program of `mwaeckerlin/cron`), no shell, no interpreter, no package manager, and they run as the unprivileged user `somebody`.
 
-## Single run
+## Administration
+
+### Single run
 
 `mwaeckerlin/rsync` runs `rsync -avP --delete` with your additional options and arguments. `--rm` removes the container after the synchronisation.
 
@@ -36,13 +44,13 @@ Setting the entrypoint to rsync does the same; then only the options after the i
 docker run --rm -v source:/source -v target:/target --entrypoint /usr/bin/rsync mwaeckerlin/rsync -a /source/ /target/
 ```
 
-### Configuration
+#### Configuration
 
 - `RSYNC_OPTIONS`: the options in front of the arguments, separated by white space (default `-avP --delete`), the same variable as in the watching and the scheduled variant; an empty value keeps the default
 - `RSYNCD_MODULES`: the modules of the rsync daemon, separated by white space (default empty: no daemon, one synchronisation); see [rsync daemon](#rsync-daemon)
 - `RSYNCD_AUTH_USERS`, `RSYNCD_SECRETS_FILE`, `RSYNCD_HOSTS_ALLOW`: login and allowed clients of that daemon (default empty); see [Users and allowed clients](#users-and-allowed-clients)
 
-## rsync daemon
+### rsync daemon
 
 With `RSYNCD_MODULES`, `mwaeckerlin/rsync` serves an rsync daemon on port 8873 without a configuration file of yours. Every entry is `name=path`, a module that clients read from, or `name=path:rw`, a module that clients also write into; `name=path:ro` says read only explicitly. A module `data` that receives into the volume on `/target`:
 
@@ -56,7 +64,7 @@ A name holds letters, digits, `.`, `_` and `-`, and is neither `global` nor give
 
 The example publishes the port on `127.0.0.1` only. Without the settings below the modules have no authentication: whoever reaches port 8873 reads every module and writes into every `:rw` module, so publish the port on another address only into a network you trust, or set a user and the allowed clients.
 
-### Users and allowed clients
+#### Users and allowed clients
 
 - `RSYNCD_AUTH_USERS`: the user names, separated by white space (default empty: no login); every module then asks for a user of the list and its password
 - `RSYNCD_SECRETS_FILE`: the file with one `name:password` line per user, for example a docker secret (default empty); required with `RSYNCD_AUTH_USERS`, and every user of it needs a line
@@ -70,7 +78,7 @@ docker run -d --name rsyncd --network backup -v rsyncd-data:/target -v rsyncd-se
 
 The client gives the user in the address and reads the password from `RSYNC_PASSWORD`, here from the file `alice.env` with the line `RSYNC_PASSWORD=<password>`, so the password stands neither on the command line nor in the shell history: `docker run --rm --network backup --env-file alice.env -v source:/source mwaeckerlin/rsync /source/ rsync://alice@rsyncd:8873/data/`. At start the container copies the secrets file to `/run/rsyncd/rsyncd.secrets` with mode `0600`, which rsync requires, so a secret readable by everybody works; the log shows the configuration with the path of that copy and never a password. A user name holds letters, digits, `.`, `_` and `-`; an entry of `RSYNCD_HOSTS_ALLOW` letters, digits, `.`, `_`, `-`, `:`, `/`, `*` and `?`. Any other entry, a user without a line in the secrets file, a line that is not `name:password`, a secrets file without users, users without a secrets file, and any of the three settings without `RSYNCD_MODULES` end the container before the daemon starts, with a message that names the setting and what is wrong.
 
-### Own configuration
+#### Custom configuration
 
 For other parameters, mount a configuration of your own instead:
 
@@ -80,7 +88,7 @@ docker run -d --entrypoint /usr/bin/rsync -v rsyncd:/etc/rsyncd -p 127.0.0.1:887
 
 The daemon runs as `somebody` as well: a port above 1024, no `uid`/`gid` switch and no `use chroot` in the configuration, unless you start it with `--user` of your choice.
 
-## Watching variant
+### Watching variant
 
 `mwaeckerlin/rsync:inotify` synchronises once at start and then again whenever `inotifywait` reports a change below the watched directories: a file written, created, deleted, moved, or with changed attributes, also in directories created later. The arguments are the same as for `mwaeckerlin/rsync`.
 
@@ -101,7 +109,7 @@ services:
     restart: unless-stopped
 ```
 
-### Configuration
+#### Configuration
 
 - `RSYNC_OPTIONS`: the options in front of the arguments, separated by white space (default `-avP --delete`)
 - `WATCH`: the directories to watch, separated by white space (default: the sources among the arguments — every argument that is no option, except the last one, which is the destination)
@@ -117,7 +125,7 @@ Pushing the changes of a local directory to an rsync server and removing what ar
       RSYNC_OPTIONS: "--archive --partial-dir=.rsync-partial --prune-empty-dirs --remove-source-files"
 ```
 
-### Behaviour
+#### Behaviour
 
 - **Nothing is lost between start and watch:** the first run starts once the watches stand, so a change during the start is part of it.
 - **A failed run keeps the watch:** the failure is logged with rsync's exit code, and the next change starts the next attempt. Exit code 24 (files vanished during the transfer) is normal while the source changes.
@@ -130,7 +138,7 @@ Limitations:
 - **inotify sees changes of this kernel only:** a change written by another host into a network file system (NFS, CephFS, SMB) is not reported. Watch on the host that writes.
 - **Large trees need inotify watches:** one watch per directory, limited by `fs.inotify.max_user_watches` of the host (`sysctl fs.inotify.max_user_watches`); when it is too small, the container ends with the message of `inotifywait`.
 
-## Scheduled variant
+### Scheduled variant
 
 `mwaeckerlin/rsync:cron` is `mwaeckerlin/cron` with rsync. It runs `rsync -avP --delete /source/ /target/` at the start of the container and at minute 0 of every hour:
 
@@ -138,7 +146,7 @@ Limitations:
 docker run -d --name backup -v data:/source -v backup:/target mwaeckerlin/rsync:cron
 ```
 
-### Configuration
+#### Configuration
 
 - `RSYNC_SCHEDULE`: the cron expression of the scheduled run, five fields or a macro such as `@daily` (default `0 * * * *`, minute 0 of every hour)
 - `RSYNC_OPTIONS`: the options of rsync, separated by white space (default `-avP --delete`), as in the watching variant
@@ -155,9 +163,9 @@ The crontab [cron.d/rsync](cron.d/rsync) holds `${RSYNC_SCHEDULE}` and `${RSYNC_
 docker run --rm -e RSYNC_SCHEDULE="30 2 * * *" mwaeckerlin/rsync:cron --check
 ```
 
-### Own crontab
+#### Custom crontab
 
-Other paths or further jobs replace the crontab in an image derived from this one:
+For different paths or additional jobs, replace the crontab in a derived image:
 
 ```Dockerfile
 FROM mwaeckerlin/rsync:cron
@@ -175,7 +183,7 @@ The crontab syntax, the time zone `TZ`, the log and `--check` are those of [mwae
 
 Limitation: `mwaeckerlin/cron` starts a job at its time also while the previous run of the same job is still running. A synchronisation that takes longer than the interval then runs twice at once into the same destination, so the interval has to be longer than the longest run.
 
-## User and permissions
+### User and permissions
 
 All three images run as `somebody`. Two cases need nothing further:
 
@@ -186,7 +194,7 @@ Data that only its owner may read, a database directory for instance, is synchro
 
 Keeping the owners of many different users, as in a migration of a whole volume with mixed owners, requires root. The images do not run as root by default; `--user 0:0` is your decision, and the price is that a defect or a manipulated source then acts with root's rights on every mounted volume.
 
-## Build, run, test
+## Development
 
 Everything runs through the scripts in `package.json`:
 
@@ -203,16 +211,16 @@ npm run deploy           # push the three images to Docker Hub
 
 - `npm run test:docs` — every feature carries a test and no test is left out
 - `npm run test:image` — the three images are headless, unprivileged, and carry their programs, mount points and defaults
-- `npm run test:e2e` — real volumes synchronised once, through the daemon with a mounted configuration and with modules from the environment, with a user and a password and with allowed clients, on change and on a schedule, including foreign owners, bursts of changes, schedules and options from the environment, an own crontab, configuration errors, a failing destination and the stop
+- `npm run test:e2e` tests actual volume transfers: single runs; daemon modules from a configuration or the environment; authentication and client restrictions; watches and schedules; foreign owners; bursts of changes; schedule and option overrides; custom crontabs; configuration failures; an unwritable destination; and shutdown.
 
 [FEATURES.md](FEATURES.md) lists what the images do, [TESTS.md](TESTS.md) which test covers it, and [ARCHITECTURE.md](ARCHITECTURE.md) how they are built; `npm run build:doc` renders its diagrams.
 
-## Publishing for amd64 and arm64
+### Publishing
 
 [.github/workflows/docker.yml](.github/workflows/docker.yml) publishes the three images to Docker Hub for `linux/amd64` and `linux/arm64`, on every push to `master`, on demand, and from a check every hour at minute 17 that builds when a base image changed or the images are a week old. It calls the reusable workflow `docker-image.yml` of `mwaeckerlin/scratch`, which builds every image of all mwaeckerlin repositories the same way:
 
 1. On a native runner per architecture (`ubuntu-24.04`, `ubuntu-24.04-arm`), the images of `docker-compose.yml` are built and `npm test` tests them.
-2. Each runner pushes its tested images with `npm run deploy` under an architecture tag: `latest-amd64`, `latest-arm64`, `inotify-amd64`, `inotify-arm64`, `cron-amd64`, `cron-arm64`.
+2. Each runner pushes its architecture images under tags of this workflow run: `<variant>-run<run-id>-<architecture>`. The variants are `latest`, `inotify` and `cron`; the architectures are `amd64` and `arm64`. The GitHub run ID separates simultaneous publications. These staging tags remain in the registry.
 3. Only when every architecture is green, the last job joins them into the tags `latest`, `inotify` and `cron`, from which docker pulls what fits the host. Each of them is also published with the build date and the version of `package.json`: `latest`, `YYYYMMDD`, `<version>` and `<version>-YYYYMMDD`, and for the variants `inotify-YYYYMMDD`, `inotify-<version>`, `inotify-<version>-YYYYMMDD`, the same for `cron`.
 
 The setup, the Docker Hub token and the order of the base images are described in the README of `mwaeckerlin/scratch`. A Docker Hub automated build on the same repository must be switched off, or it overwrites `latest` with an amd64-only image.

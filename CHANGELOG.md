@@ -1,4 +1,10 @@
-# Changelog
+- 2026-12-01 **1.3.4**
+    - Test cleanup also verifies ownership of idle volumes and networks. Resources without matching ownership are retained and make the test run fail.
+    - Publication instructions use the GitHub run ID in architecture tags and explain that these staging tags remain in the registry.
+    - Failed service creation or helper startup now stops the E2E runner before the transfer tests and still performs checked cleanup.
+    - Test runners use private image tags and ownership-checked stacks, preserve foreign resources and report cleanup failures. The transfer client fixture runs without root; data-owner and permission checks remain active.
+    - Interpreter absence is accepted only on Docker exit `127`; failed probes no longer pass the headless contract.
+    - The guide explains how to choose a single transfer, daemon, watch or schedule, with administration and development in separate sections.
 
 - 2026-11-30 **1.3.3**
     - The rsync daemon of `RSYNCD_MODULES` asks for a user and a password with `RSYNCD_AUTH_USERS` and the passwords of `RSYNCD_SECRETS_FILE`, such as a docker secret, and accepts only the clients of `RSYNCD_HOSTS_ALLOW`; all three are empty by default, so a running daemon changes nothing on an update, and a mounted configuration keeps working

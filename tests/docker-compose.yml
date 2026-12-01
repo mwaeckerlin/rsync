@@ -7,26 +7,50 @@
 # The images under test create the volumes, so each volume starts with the
 # ownership of the image's mount point — which is what a deployment sees.
 
-name: rsync-tests
+# The project name comes from tests/run-e2e.sh (COMPOSE_PROJECT_NAME), one per
+# checkout. The machine queue attributes the containers to the run that started
+# them, and the runner removes only a stack whose containers carry its owner.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  rsync.e2e-owner: ${E2E_OWNER:?run the stack through tests/run-e2e.sh}
+
+# the images under test carry tags of this checkout (E2E_IMAGE* of tests/stack.sh):
+# daemon, watch and cron build them, every other service runs the image its
+# variant builds
+x-rsync: &rsync
+  image: ${E2E_IMAGE:?run the stack through tests/run-e2e.sh}
+  pull_policy: never
+x-inotify: &inotify
+  image: ${E2E_IMAGE_INOTIFY:?run the stack through tests/run-e2e.sh}
+  pull_policy: never
+x-cron: &cron
+  image: ${E2E_IMAGE_CRON:?run the stack through tests/run-e2e.sh}
+  pull_policy: never
 
 services:
 
   once:
-    image: mwaeckerlin/rsync
+    labels: *labels
+    <<: *rsync
     profiles: [manual]
     volumes:
       - once-source:/source
       - once-target:/target
 
   watch:
-    image: mwaeckerlin/rsync:inotify
+    labels: *labels
+    <<: *inotify
+    build:
+      context: ..
+      dockerfile: Dockerfile.inotify
     command: ["/source/", "/target/"]
     volumes:
       - watch-source:/source
       - watch-target:/target
 
   watch-dir:
-    image: mwaeckerlin/rsync:inotify
+    labels: *labels
+    <<: *inotify
     command: ["/source/", "/target/"]
     environment:
       WATCH: /source/only
@@ -35,7 +59,8 @@ services:
       - dir-target:/target
 
   watch-opts:
-    image: mwaeckerlin/rsync:inotify
+    labels: *labels
+    <<: *inotify
     command: ["/source/", "/target/"]
     environment:
       RSYNC_OPTIONS: "-a"
@@ -45,7 +70,8 @@ services:
 
   # the destination lies in / which the unprivileged user cannot write
   watch-fail:
-    image: mwaeckerlin/rsync:inotify
+    labels: *labels
+    <<: *inotify
     command: ["/source/", "/unwritable/"]
     volumes:
       - fail-source:/source
@@ -53,7 +79,10 @@ services:
   # rsync daemon: the configuration is written by the helper into the volume
   # on /source, the module stores into the volume on /target
   daemon:
-    image: mwaeckerlin/rsync
+    labels: *labels
+    <<: *rsync
+    build:
+      context: ..
     entrypoint: ["/usr/bin/rsync"]
     command: ["--daemon", "--no-detach", "--port=8873", "--config=/source/rsyncd.conf"]
     volumes:
@@ -63,7 +92,8 @@ services:
   # rsync daemon configured from the environment: a writable module on
   # /target and a read-only one on /source
   daemon-env:
-    image: mwaeckerlin/rsync
+    labels: *labels
+    <<: *rsync
     environment:
       RSYNCD_MODULES: "data=/target:rw files=/source"
     volumes:
@@ -74,7 +104,8 @@ services:
   # writes the secrets file into the volume on /source; the private networks
   # are allowed, which hold the address of every client of this stack
   daemon-auth:
-    image: mwaeckerlin/rsync
+    labels: *labels
+    <<: *rsync
     environment:
       RSYNCD_MODULES: "data=/target:rw"
       RSYNCD_AUTH_USERS: "alice"
@@ -87,7 +118,8 @@ services:
   # rsync daemon that allows one address of the documentation network only,
   # which no client of this stack has
   daemon-denied:
-    image: mwaeckerlin/rsync
+    labels: *labels
+    <<: *rsync
     environment:
       RSYNCD_MODULES: "data=/target:rw"
       RSYNCD_HOSTS_ALLOW: "192.0.2.1"
@@ -96,7 +128,11 @@ services:
 
   # the cron variant with its defaults: at start and every hour
   cron:
-    image: mwaeckerlin/rsync:cron
+    labels: *labels
+    <<: *cron
+    build:
+      context: ..
+      dockerfile: Dockerfile.cron
     volumes:
       - cron-source:/source
       - cron-target:/target
@@ -104,7 +140,8 @@ services:
   # the cron variant configured through the environment: every minute,
   # without deleting in the destination
   cron-minute:
-    image: mwaeckerlin/rsync:cron
+    labels: *labels
+    <<: *cron
     environment:
       RSYNC_SCHEDULE: "* * * * *"
       RSYNC_OPTIONS: "-a"
@@ -115,17 +152,23 @@ services:
   # an image derived from the cron variant with its own crontab, as the README
   # shows it for other paths
   cron-own:
-    image: mwaeckerlin/rsync-tests-cron-own
-    build: own
+    labels: *labels
+    image: ${E2E_IMAGE_OWN:?run the stack through tests/run-e2e.sh}
+    build:
+      context: own
+      args:
+        PARENT: ${E2E_IMAGE_CRON:?run the stack through tests/run-e2e.sh}
     volumes:
       - own-source:/source
       - own-target:/target
 
   watch-bare:
-    image: mwaeckerlin/rsync:inotify
+    labels: *labels
+    <<: *inotify
     profiles: [manual]
 
   helper:
+    labels: *labels
     image: alpine
     # set by run-e2e.sh; empty (and refused by docker) when the stack is
     # started any other way, while `down` still works for the cleanup
@@ -156,26 +199,32 @@ services:
       - own-source:/own/source
       - own-target:/own/target
 
+# the volumes and the default network carry the labels of the services, so the
+# runner can tell before the removal that they belong to this checkout
+networks:
+  default:
+    labels: *labels
+
 volumes:
-  own-source:
-  own-target:
-  cron-source:
-  cron-target:
-  minute-source:
-  minute-target:
-  daemon-conf:
-  daemon-data:
-  daemon-env-source:
-  daemon-env-data:
-  daemon-auth-conf:
-  daemon-auth-data:
-  daemon-denied-data:
-  once-source:
-  once-target:
-  watch-source:
-  watch-target:
-  dir-source:
-  dir-target:
-  opts-source:
-  opts-target:
-  fail-source:
+  own-source: {labels: *labels}
+  own-target: {labels: *labels}
+  cron-source: {labels: *labels}
+  cron-target: {labels: *labels}
+  minute-source: {labels: *labels}
+  minute-target: {labels: *labels}
+  daemon-conf: {labels: *labels}
+  daemon-data: {labels: *labels}
+  daemon-env-source: {labels: *labels}
+  daemon-env-data: {labels: *labels}
+  daemon-auth-conf: {labels: *labels}
+  daemon-auth-data: {labels: *labels}
+  daemon-denied-data: {labels: *labels}
+  once-source: {labels: *labels}
+  once-target: {labels: *labels}
+  watch-source: {labels: *labels}
+  watch-target: {labels: *labels}
+  dir-source: {labels: *labels}
+  dir-target: {labels: *labels}
+  opts-source: {labels: *labels}
+  opts-target: {labels: *labels}
+  fail-source: {labels: *labels}

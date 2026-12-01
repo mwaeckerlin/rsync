@@ -6,12 +6,15 @@
 # other side. Waiting is always for a state (a file present, a run ended), with
 # a limit so that a defect ends in FAIL instead of a hang.
 #
-# Usage: bash tests/run-e2e.sh (the images must be built: npm run build)
+# Usage: bash tests/run-e2e.sh (the run builds the images it tests, under tags of this checkout)
 
 set -uo pipefail
 
 cd "$(dirname "$0")"
-COMPOSE=(docker compose -f docker-compose.yml)
+# the stack belongs to the checkout (stack.sh)
+source ./stack.sh
+stack_use rsync-tests
+COMPOSE=(docker compose -f docker-compose.yml --profile manual)
 LIMIT=60    # seconds; an upper bound for a state to arrive, never a measurement
 FOREIGN=4321:4321
 
@@ -23,10 +26,9 @@ _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 _check() { if eval "$2"; then _pass "$1"; else _fail "$1" "$3"; fi; }
 
-cleanup() {
-    "${COMPOSE[@]}" --profile manual down -v --remove-orphans > /dev/null 2>&1
-}
-trap cleanup EXIT
+# the stack is removed at the end, also when the run failed; a removal that
+# fails fails a successful run
+trap stack_exit EXIT
 
 # run a shell command in the helper, as the images' user or as another one
 _h() { "${COMPOSE[@]}" exec -T helper sh -c "$1"; }
@@ -64,19 +66,45 @@ _running() {
     [[ "$(docker inspect --format '{{.State.Running}}' "$("${COMPOSE[@]}" ps -a -q "$1")")" == true ]]
 }
 
+echo "==> Starting the test stack"
+stack_down || exit 1
+# the stack builds the three images under tags of this checkout; the derived
+# image of cron-own is built from the cron variant after it
+"${COMPOSE[@]}" build daemon watch cron > /dev/null || exit 1
+
 # the uid and gid of the images' run user, from the image's own /etc/passwd
-container=$(docker create mwaeckerlin/rsync) || exit 1
-IFS=: read -r RUN_UID RUN_GID < <(docker cp "${container}:/etc/passwd" - | tar -xO | awk -F: '$1 == "somebody" {print $3 ":" $4}')
-docker rm "${container}" > /dev/null
+# the container is read and removed by the id that docker create printed
+container=$(docker create --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --label "rsync.e2e-owner=${E2E_OWNER}" "${E2E_IMAGE}") || exit 1
+if [[ ! "${container}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "FAIL  docker create did not print the id of a container: ${container}"
+    exit 1
+fi
+RUN_IDS=$(docker cp "${container}:/etc/passwd" - | tar -xO | awk -F: '$1 == "somebody" {print $3 ":" $4}')
+RUN_IDS_STATUS=$?
+if ! docker rm "${container}" > /dev/null; then
+    echo "FAIL  the container ${container} could not be removed"
+    exit 1
+fi
+IFS=: read -r RUN_UID RUN_GID <<< "${RUN_IDS}"
+if [[ ${RUN_IDS_STATUS} -ne 0 || -z "${RUN_UID}" || -z "${RUN_GID}" ]]; then
+    echo "FAIL  the uid and gid of the user somebody could not be read from /etc/passwd of ${E2E_IMAGE}"
+    exit 1
+fi
 export RUN_UID RUN_GID
 
-echo "==> Starting the test stack"
-cleanup
 # the images under test create their volumes first, so the helper, which
 # mounts the same volumes, finds them with the ownership of the images
 _once --version > /dev/null || { echo "mwaeckerlin/rsync does not start"; exit 1; }
-"${COMPOSE[@]}" create --build watch watch-dir watch-opts watch-fail daemon daemon-env daemon-auth daemon-denied cron cron-minute cron-own > /dev/null 2>&1
-"${COMPOSE[@]}" up -d helper > /dev/null 2>&1
+if ! CREATED=$("${COMPOSE[@]}" create --build watch watch-dir watch-opts watch-fail daemon daemon-env daemon-auth daemon-denied cron cron-minute cron-own 2>&1); then
+    echo "${CREATED}"
+    echo "FAIL: the services under test do not build or cannot be created, no test runs"
+    exit 1
+fi
+if ! STARTED=$("${COMPOSE[@]}" up -d helper 2>&1); then
+    echo "${STARTED}"
+    echo "FAIL: the helper does not start, no test runs"
+    exit 1
+fi
 
 echo "==> mwaeckerlin/rsync"
 

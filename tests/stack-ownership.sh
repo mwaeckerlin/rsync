@@ -75,8 +75,38 @@ if [[ "$1 $2" == "image ls" ]]; then
     case "${FAKE_LS:-}" in
         fail) exit 1 ;;
         absent) ;;
-        *) echo "0123456789ab" ;;
+        *)
+            if [[ -z "${FAKE_STATE:-}" ]]; then
+                echo "0123456789ab"
+            else
+                # the images exist that a build created and a removal has not removed
+                for argument in "$@"; do
+                    if [[ "${argument}" == reference=* ]]; then
+                        reference="${argument#reference=}"
+                        if [[ -e "${FAKE_STATE}/${reference//[:\/]/_}" ]]; then
+                            echo "0123456789ab"
+                        fi
+                    fi
+                done
+            fi
+            ;;
     esac
+fi
+if [[ "$1 $2" == "image rm" && -n "${FAKE_STATE:-}" ]]; then
+    rm -f "${FAKE_STATE}/${3//[:\/]/_}"
+fi
+# a build takes FAKE_BUILD_SLEEP seconds and creates the images of the stack
+if [[ "$1" == compose && " $* " == *" build "* ]]; then
+    if [[ -n "${FAKE_BUILD_SLEEP:-}" ]]; then
+        sleep "${FAKE_BUILD_SLEEP}"
+    fi
+    if [[ -n "${FAKE_STATE:-}" ]]; then
+        for variable in E2E_IMAGE E2E_IMAGE_PHP_FPM E2E_IMAGE_NGINX E2E_IMAGE_INOTIFY E2E_IMAGE_CRON E2E_IMAGE_OWN; do
+            if [[ -n "${!variable:-}" ]]; then
+                : > "${FAKE_STATE}/${!variable//[:\/]/_}"
+            fi
+        done
+    fi
 fi
 # docker create prints the 64 hexadecimal digits of the id of the new container;
 # a name conflict or another failure creates nothing
@@ -130,6 +160,7 @@ fi
 exit 0
 FAKE
 chmod +x "${WORK}/bin/docker"
+REAL_DOCKER="$(command -v docker)"
 export PATH="${WORK}/bin:${PATH}"
 export FAKE_DOCKER_LOG="${WORK}/docker.log"
 export FAKE_OWNER="${OWNER}"
@@ -480,9 +511,122 @@ else
     _fail "negative_copy_without_the_name_query_removes_a_volume_that_only_the_name_query_finds" "exit ${STATUS}: ${OUTPUT: -300}"
 fi
 
+# the transfer client (service helper) and the test images run unprivileged:
+# the compose file is rendered by the real `docker compose config` with the
+# variables as the runner sets them, and the user of the helper has to be a
+# numeric uid:gid of no root
+_unprivileged() {
+    [[ "$1" =~ ^([0-9]+):([0-9]+)$ && "${BASH_REMATCH[1]}" -ne 0 && "${BASH_REMATCH[2]}" -ne 0 ]]
+}
+HELPER_USER=$(env -u E2E_OWNER bash -c 'source "$1/tests/stack.sh"; RUN_UID=100 RUN_GID=101 "$2" compose -f "$3" --profile manual config --format json | python3 -c "import json,sys; print(json.load(sys.stdin)[\"services\"][\"helper\"].get(\"user\", \"\"))"' _ "${ROOT}" "${REAL_DOCKER}" "${STACK_FILES[0]}" 2>&1)
+if _unprivileged "${HELPER_USER}"; then
+    _pass "transfer_client_runs_as_a_non_root_uid_and_gid"
+else
+    _fail "transfer_client_runs_as_a_non_root_uid_and_gid" "the rendered user is «${HELPER_USER}»"
+fi
+# the fixture: a user of 0:0, a gid of 0 and an empty user fail the check
+for fixture in "0:0" "100:0" "0:101" ":"; do
+    if ! _unprivileged "${fixture}"; then
+        _pass "user_check_refuses_${fixture//:/_}"
+    else
+        _fail "user_check_refuses_${fixture//:/_}" "accepted"
+    fi
+done
+# the same check on a compose file whose helper runs as 0:0
+mkdir -p "${WORK}/rootfixture"
+python3 -c 'import sys; print(open(sys.argv[1]).read().replace("user: \"${RUN_UID:-}:${RUN_GID:-}\"", "user: \"0:0\""))' "${STACK_FILES[0]}" > "${WORK}/rootfixture/docker-compose.yml"
+ROOT_USER=$(env -u E2E_OWNER bash -c 'source "$1/tests/stack.sh"; "$2" compose -f "$3" --profile manual config --format json | python3 -c "import json,sys; print(json.load(sys.stdin)[\"services\"][\"helper\"].get(\"user\", \"\"))"' _ "${ROOT}" "${REAL_DOCKER}" "${WORK}/rootfixture/docker-compose.yml" 2>&1)
+if [[ "${ROOT_USER}" == "0:0" ]] && ! _unprivileged "${ROOT_USER}"; then
+    _pass "compose_file_with_a_root_transfer_client_fails_the_check"
+else
+    _fail "compose_file_with_a_root_transfer_client_fails_the_check" "the rendered user is «${ROOT_USER}»"
+fi
+# every test Dockerfile ends with a USER that is not root
+for dockerfile in "${ROOT}/tests/own/Dockerfile"; do
+    user=$(grep -E '^\s*USER ' "${dockerfile}" | tail -n 1 | awk '{print $2}')
+    name="${dockerfile#"${ROOT}"/tests/}"
+    if [[ -n "${user}" && "${user}" != root* && "${user}" != 0 && "${user}" != 0:* ]]; then
+        _pass "test_image_${name//\//_}_ends_with_a_non_root_user"
+    else
+        _fail "test_image_${name//\//_}_ends_with_a_non_root_user" "the last USER is «${user}»"
+    fi
+done
+
+# without E2E_LOCK_DIR the lock lives in the build directory of the checkout,
+# which git ignores; a copy of the helper stands for the checkout
+mkdir -p "${WORK}/lockroot/tests"
+cp "${ROOT}/tests/stack.sh" "${WORK}/lockroot/tests/stack.sh"
+env -u E2E_LOCK_DIR bash -c 'source "$1/tests/stack.sh"; stack_use "$2"' _ "${WORK}/lockroot" "${STACK}" > /dev/null 2>&1
+if [[ -f "${WORK}/lockroot/build/e2e-${STACK}.lock" ]] && grep -q -x 'build/' "${ROOT}/.gitignore"; then
+    _pass "lock_lives_in_the_ignored_build_directory_of_the_checkout"
+else
+    _fail "lock_lives_in_the_ignored_build_directory_of_the_checkout" "$(ls -R "${WORK}/lockroot" 2>&1); $(grep -n build "${ROOT}/.gitignore" 2>&1)"
+fi
+
+# an interrupt: `timeout --preserve-status -s TERM` ends the wrapper while its
+# build or its contract runs; the signal waits for that child, then the images
+# are removed under the lock, and the status stays the one of the signal
+printf '#!/usr/bin/env bash\nsleep 1\n' > "${WORK}/contracts/slow.sh"
+_interrupt() {
+    # $1 contract, $2 seconds of the build, $3 FAKE_RM, $4 FAKE_LS, $5 root of images.sh, $6 timeout in seconds
+    rm -rf "${WORK}/state"
+    mkdir "${WORK}/state"
+    : > "${FAKE_DOCKER_LOG}"
+    OUTPUT=$(FAKE_PS=own FAKE_STATE="${WORK}/state" FAKE_BUILD_SLEEP="$2" FAKE_RM="${3:-}" FAKE_LS="${4:-}" \
+        timeout --preserve-status -s TERM "${6:-0.5}" bash "${5:-${ROOT}}/tests/images.sh" run "$1" "${IMAGE_NAMES[@]}" 2>&1)
+    STATUS=$?
+    LEFT=$(ls -A "${WORK}/state")
+}
+_interrupt ok 1
+if [[ ${STATUS} -eq 143 && -z "${LEFT}" ]]; then
+    _pass "images_run_interrupted_during_the_build_removes_the_images_and_keeps_the_signal_status"
+else
+    _fail "images_run_interrupted_during_the_build_removes_the_images_and_keeps_the_signal_status" "exit ${STATUS}, left «${LEFT}»: ${OUTPUT: -300}"
+fi
+_interrupt slow ""
+if [[ ${STATUS} -eq 143 && -z "${LEFT}" ]]; then
+    _pass "images_run_interrupted_during_the_contract_removes_the_images_and_keeps_the_signal_status"
+else
+    _fail "images_run_interrupted_during_the_contract_removes_the_images_and_keeps_the_signal_status" "exit ${STATUS}, left «${LEFT}»: ${OUTPUT: -300}"
+fi
+_interrupt slow "" fail
+if [[ ${STATUS} -eq 143 && -n "${LEFT}" && "${OUTPUT}" == *"could not be removed"* ]]; then
+    _pass "images_run_interrupted_with_a_failing_removal_reports_it_and_keeps_the_signal_status"
+else
+    _fail "images_run_interrupted_with_a_failing_removal_reports_it_and_keeps_the_signal_status" "exit ${STATUS}, left «${LEFT}»: ${OUTPUT: -300}"
+fi
+_interrupt slow "" "" fail
+if [[ ${STATUS} -eq 143 && "${OUTPUT}" == *"could not be looked up"* ]]; then
+    _pass "images_run_interrupted_with_a_failing_lookup_reports_it_and_keeps_the_signal_status"
+else
+    _fail "images_run_interrupted_with_a_failing_lookup_reports_it_and_keeps_the_signal_status" "exit ${STATUS}: ${OUTPUT: -300}"
+fi
+_interrupt ok "" "" "" "${ROOT}" 20
+if [[ ${STATUS} -eq 0 && -z "${LEFT}" ]]; then
+    _pass "images_run_leaves_no_image_after_a_green_run"
+else
+    _fail "images_run_leaves_no_image_after_a_green_run" "exit ${STATUS}, left «${LEFT}»: ${OUTPUT: -300}"
+fi
+_interrupt red "" "" "" "${ROOT}" 20
+if [[ ${STATUS} -eq 7 && -z "${LEFT}" ]]; then
+    _pass "images_run_leaves_no_image_after_a_red_run"
+else
+    _fail "images_run_leaves_no_image_after_a_red_run" "exit ${STATUS}, left «${LEFT}»: ${OUTPUT: -300}"
+fi
+# a copy of the wrapper without the traps leaves the images behind on an interrupt
+mkdir -p "${WORK}/notrap/tests"
+cp "${ROOT}/tests/stack.sh" "${WORK}/notrap/tests/stack.sh"
+sed '/^        trap /d' "${ROOT}/tests/images.sh" > "${WORK}/notrap/tests/images.sh"
+_interrupt slow "" "" "" "${WORK}/notrap"
+if [[ -n "${LEFT}" ]]; then
+    _pass "negative_copy_without_the_traps_leaves_the_images_after_an_interrupt"
+else
+    _fail "negative_copy_without_the_traps_leaves_the_images_after_an_interrupt" "exit ${STATUS}, nothing left"
+fi
+
 # the lock of a stack is held: no runner of that stack touches it
 mkdir -p "${E2E_LOCK_DIR}"
-exec 8> "${E2E_LOCK_DIR}/${REPO}-e2e-${STACK}-${OWNER}.lock"
+exec 8> "${E2E_LOCK_DIR}/e2e-${STACK}.lock"
 flock -n 8
 for runner in "${RUNNERS[@]}"; do
     _runner own "${runner}"

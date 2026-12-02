@@ -3,3 +3,5 @@
 ARG PARENT
 FROM ${PARENT}
 COPY rsync /etc/cron.d/rsync
+# the user of the image under test, as the cron variant runs
+USER ${RUN_USER}

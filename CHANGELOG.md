@@ -1,3 +1,6 @@
+- 2026-12-01 **1.3.5**
+    - `npm test` no longer builds the product image before its checks, which build their own private test image; the extra build resolved the parent images again and could build the whole image a second time in the pipeline
+
 - 2026-12-01 **1.3.4**
     - Test cleanup also verifies ownership of idle volumes and networks. Resources without matching ownership are retained and make the test run fail.
     - Publication instructions use the GitHub run ID in architecture tags and explain that these staging tags remain in the registry.

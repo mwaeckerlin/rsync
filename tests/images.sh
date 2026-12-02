@@ -34,16 +34,28 @@ case "${1:-}" in
             tags+=("$(_tag "${name}")")
         done
         stack_use rsync-tests
+        # the private images are removed on every way out, an interrupt included:
+        # a signal waits for the running build or contract to end, then the EXIT
+        # trap removes the images under the lock and the exit status stays
+        # that of the signal; a failed lookup or removal turns a green run red
+        _images_exit() {
+            local code=$?
+            trap '' INT TERM
+            if ! stack_images_down; then
+                echo "FAIL  the test images of this checkout could not be removed" >&2
+                if [[ ${code} -eq 0 ]]; then
+                    code=1
+                fi
+            fi
+            exit "${code}"
+        }
+        trap _images_exit EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
         status=0
         docker compose -f tests/docker-compose.yml build --quiet daemon watch cron > /dev/null || status=$?
         if [[ ${status} -eq 0 ]]; then
             bash "${IMAGES_CONTRACT_DIR:-tests}/${contract}.sh" "${tags[@]}" || status=$?
-        fi
-        if ! stack_images_down; then
-            echo "FAIL  the test images of this checkout could not be removed" >&2
-            if [[ ${status} -eq 0 ]]; then
-                status=1
-            fi
         fi
         exit "${status}"
         ;;

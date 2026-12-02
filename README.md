@@ -207,9 +207,10 @@ npm test                 # run every test of this project
 npm run deploy           # push the three images to Docker Hub
 ```
 
-`npm test` runs three groups, each also available on its own:
+`npm test` runs four groups, each also available on its own:
 
 - `npm run test:docs` — every feature carries a test and no test is left out
+- `npm run test:pipeline` — no npm script of the tests builds an image
 - `npm run test:image` — the three images are headless, unprivileged, and carry their programs, mount points and defaults
 - `npm run test:e2e` tests actual volume transfers: single runs; daemon modules from a configuration or the environment; authentication and client restrictions; watches and schedules; foreign owners; bursts of changes; schedule and option overrides; custom crontabs; configuration failures; an unwritable destination; and shutdown.
 
